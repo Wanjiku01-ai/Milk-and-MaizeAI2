@@ -2,6 +2,7 @@ import streamlit as st
 import pandas as pd
 import plotly.express as px
 import os
+import joblib
 
 # APPLICATION CONFIGURATION
 st.set_page_config(
@@ -56,12 +57,14 @@ col3.metric(
 st.divider()
 
 # NAVIGATION
-tab1, tab2, tab3, tab4 = st.tabs([
+tab1, tab2, tab3, tab4, tab5 = st.tabs([
     "🏠 Dashboard",
     "👨‍🌾 Register Farmer",
     "🥛 Record Milk",
-    "🌽 Maize Prices"
+    "🌽 Maize Prices",
+    "🤖 AI Predictions"
 ])
+
 
 
 # DASHBOARD
@@ -238,3 +241,206 @@ with tab4:
         f"{best_market['Market']} - "
         f"KSh {best_market['Price']:,.0f}"
     )
+# AI PREDICTION PAGE
+with tab5:
+
+    st.header("🤖 Milk and MaizeAI Predictions")
+
+    st.write(
+        "Use historical agricultural data to generate "
+        "milk production and maize price forecasts."
+    )
+
+    # MILK PREDICTION
+    st.subheader("🥛 Milk Production Forecast")
+
+    if os.path.exists("milk_model.pkl"):
+
+        milk_data = pd.read_csv("milk_records.csv")
+        farmers_data = pd.read_csv("farmers.csv")
+
+        if not milk_data.empty and not farmers_data.empty:
+
+            farmer_ids = farmers_data["Farmer ID"].tolist()
+
+            selected_farmer = st.selectbox(
+                "Select Farmer for Prediction",
+                farmer_ids,
+                format_func=lambda x: farmers_data.loc[
+                    farmers_data["Farmer ID"] == x,
+                    "Name"
+                ].iloc[0],
+                key="prediction_farmer"
+            )
+
+            farmer_history = milk_data[
+                milk_data["Farmer ID"] == selected_farmer
+            ].copy()
+
+            farmer_history["Date"] = pd.to_datetime(
+                farmer_history["Date"]
+            )
+
+            farmer_history = farmer_history.sort_values("Date")
+
+            if len(farmer_history) >= 2:
+
+                model = joblib.load("milk_model.pkl")
+
+                previous = farmer_history["Litres"].astype(float).tolist()
+
+                forecast = []
+
+                for day in range(1, 8):
+
+                    features = pd.DataFrame([{
+                        "Previous_Day": previous[-1],
+                        "Two_Days_Before": previous[-2]
+                    }])
+
+                    prediction = float(model.predict(features)[0])
+
+                    prediction = max(0, prediction)
+
+                    forecast.append({
+                        "Day": day,
+                        "Predicted Milk (Litres)": round(prediction, 2)
+                    })
+
+                    previous.append(prediction)
+
+                forecast_df = pd.DataFrame(forecast)
+
+                st.success(
+                    "Milk production forecast generated successfully."
+                )
+
+                st.dataframe(
+                    forecast_df,
+                    use_container_width=True
+                )
+
+                fig = px.line(
+                    forecast_df,
+                    x="Day",
+                    y="Predicted Milk (Litres)",
+                    markers=True,
+                    title="Next 7 Days Milk Production Forecast"
+                )
+
+                st.plotly_chart(
+                    fig,
+                    use_container_width=True
+                )
+
+            else:
+                st.warning(
+                    "This farmer needs at least two milk records "
+                    "before prediction."
+                )
+
+        else:
+            st.warning("Register a farmer and record milk first.")
+
+    else:
+        st.warning(
+            "Milk model not found. Run: python milk_model.py"
+        )
+
+    st.divider()
+
+    # MAIZE PREDICTION
+    st.subheader("🌽 Maize Price Forecast")
+
+    if os.path.exists("maize_models.pkl"):
+
+        maize_data = pd.read_csv("maize_prices.csv")
+        maize_data["Date"] = pd.to_datetime(maize_data["Date"])
+
+        models = joblib.load("maize_models.pkl")
+
+        predictions = []
+
+        for market, details in models.items():
+
+            model = details["model"]
+            start_date = pd.to_datetime(details["start_date"])
+
+            market_history = maize_data[
+                maize_data["Market"] == market
+            ].copy()
+
+            last_date = market_history["Date"].max()
+
+            for day in range(1, 8):
+
+                future_date = last_date + pd.Timedelta(days=day)
+
+                day_number = (future_date - start_date).days
+
+                predicted_price = float(
+                    model.predict(
+                        pd.DataFrame({"Day": [day_number]})
+                    )[0]
+                )
+
+                predictions.append({
+                    "Market": market,
+                    "Date": future_date,
+                    "Predicted Price (KSh)": round(
+                        max(0, predicted_price), 2
+                    )
+                })
+
+        if predictions:
+
+            prediction_df = pd.DataFrame(predictions)
+
+            st.success(
+                "Maize price forecasts generated successfully."
+            )
+
+            st.dataframe(
+                prediction_df,
+                use_container_width=True
+            )
+
+            fig = px.line(
+                prediction_df,
+                x="Date",
+                y="Predicted Price (KSh)",
+                color="Market",
+                markers=True,
+                title="Next 7 Days Maize Price Forecast"
+            )
+
+            st.plotly_chart(
+                fig,
+                use_container_width=True
+            )
+
+            latest_forecasts = (
+                prediction_df.sort_values("Date")
+                .groupby("Market")
+                .tail(1)
+            )
+
+            best = latest_forecasts.loc[
+                latest_forecasts[
+                    "Predicted Price (KSh)"
+                ].idxmax()
+            ]
+
+            st.info(
+                f"Highest predicted selling price: "
+                f"{best['Market']} – "
+                f"KSh {best['Predicted Price (KSh)']:,.2f}"
+            )
+
+        else:
+            st.warning("No maize prediction models available.")
+
+    else:
+        st.warning(
+            "Maize model not found. Run: python maize_model.py"
+        )
